@@ -140,10 +140,15 @@ type ParserTerminal = TUI["terminal"] & {
   stdinDataHandler?: (data: Buffer | string) => void;
 };
 
-function installEnhancedPaste(tui: TUI, callbacks: ConstructorParameters<typeof EnhancedPaste>[0]): () => void {
+function installEnhancedPaste(tui: TUI, callbacks: Omit<ConstructorParameters<typeof EnhancedPaste>[0], "write">): () => void {
   const terminal = tui.terminal as ParserTerminal;
   if (!terminal.setupStdinBuffer || !terminal.stdinDataHandler) return () => {};
-  const enhanced = new EnhancedPaste(callbacks);
+  const inTmux = !!process.env.TMUX;
+  // tmux doesn't recognize mode 5522 or its OSC requests; let the outer terminal handle them.
+  const write = (data: string) => {
+    terminal.write(inTmux ? `\x1bPtmux;${data.replaceAll("\x1b", "\x1b\x1b")}\x1b\\` : data);
+  };
+  const enhanced = new EnhancedPaste({ ...callbacks, write });
   const originalSetup = terminal.setupStdinBuffer;
   const originalStop = terminal.stop;
   let originalHandler = terminal.stdinDataHandler;
@@ -156,18 +161,18 @@ function installEnhancedPaste(tui: TUI, callbacks: ConstructorParameters<typeof 
     filter = new Osc5522Input({ forward: (data) => originalHandler(data), packet: (data) => enhanced.handle(data), error: callbacks.error });
     handler = (data) => filter.push(data);
     terminal.stdinDataHandler = handler;
-    terminal.write("\x1b[?5522h");
+    write("\x1b[?5522h");
   };
   process.stdin.removeListener("data", originalHandler);
   wrap();
   process.stdin.on("data", handler);
   const setup = () => { originalSetup.call(terminal); wrap(); };
-  const stop = () => { terminal.write("\x1b[?5522l"); enhanced.reset(); originalStop.call(terminal); };
+  const stop = () => { write("\x1b[?5522l"); enhanced.reset(); originalStop.call(terminal); };
   terminal.setupStdinBuffer = setup;
   terminal.stop = stop;
 
   return () => {
-    terminal.write("\x1b[?5522l");
+    write("\x1b[?5522l");
     enhanced.reset();
     filter.dispose();
     if (terminal.setupStdinBuffer === setup) terminal.setupStdinBuffer = originalSetup;
@@ -504,7 +509,6 @@ export default function imagePaste(pi: ExtensionAPI) {
     });
 
     cleanupTransport = installEnhancedPaste(tui!, {
-      write: (data) => tui?.terminal.write(data),
       image: (image) => {
         if (isEditorFocused()) void paste("OSC 5522", undefined, image);
         else ctx.ui.notify(t.dialogNoImages, "warning");
