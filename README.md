@@ -17,7 +17,7 @@ pi's own paste works, but it puts `/tmp/pi-clipboard-….png` in your prompt as 
 
 - **`Ctrl+V` / `Alt+V`** pastes the clipboard image as an attachment; text clipboards paste as text.
 - **Chips that behave like one character.** `📷 #N` is colored per image, and Backspace/Delete/undo treat it as a single unit. Deleting the chip removes the attachment and its card.
-- **Preview cards** show the image number and its pixel size. Terminals with inline graphics (Kitty, iTerm2) also attempt a thumbnail; everywhere else, including Windows Terminal, the card shows an icon. See [Status](#status) for what has actually been verified.
+- **Preview cards** show the image number, original dimensions, and a thumbnail up to 10 columns by 3 rows. When inline graphics aren't available (including inside tmux), ImageMagick supplies a small color preview using ordinary terminal cells. If neither preview method works, the card shows an icon. The attachment itself stays full size.
 - **Sent messages keep their cards** in the transcript, including after `/reload` and session resume.
 - **`Ctrl+V` works as well as `Alt+V`.** On WSL, Windows Terminal intercepts `Ctrl+V` and sends an empty bracketed paste that pi's editor drops, which is why pi documents `Alt+V` for image paste there. This extension catches that empty paste, so either key works.
   - **[OSC 5522](https://sw.kovidgoyal.net/kitty/clipboard/) terminals.** Kitty streams clipboard data over the terminal protocol, and the extension reads it directly.
@@ -41,7 +41,7 @@ Verified end-to-end on Linux (WSL2 + WSLg, Windows Terminal 1.24) with pi 1.3.0:
 | Right-click removal of a draft card | unit-tested, fullscreen TUI mode only |
 | X11 (`xclip`) clipboard | not tested |
 | OSC 5522 terminal clipboard | parser unit-tested; image paste verified in Kitty through tmux |
-| Inline thumbnails (Kitty / iTerm2 graphics) | rendering unit-tested; not verified on a real terminal |
+| Thumbnails (inline graphics and terminal color cells) | rendering unit-tested |
 | macOS / Windows native clipboard | not tested |
 
 If a row says "not tested", treat the feature as unproven rather than broken. Issues and results from other terminals are welcome.
@@ -67,6 +67,7 @@ Run `/reload` if pi is already open.
 | Linux, Wayland | `wl-clipboard` (`wl-paste`) |
 | Linux, X11 | `xclip` |
 | BMP clipboards | ImageMagick (`convert`) |
+| Color-cell thumbnails without inline graphics | ImageMagick (`convert` on Linux/macOS, `magick` on Windows) |
 | WSL (WSLg) | `wl-clipboard`, ImageMagick, and the bridge below |
 | macOS / Windows | pi's native clipboard helper (bundled with pi) |
 

@@ -14,6 +14,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { pathToFileURL } from "node:url";
 import { t } from "./messages.ts";
+import { loadThumbnail, renderThumbnail, THUMBNAIL_COLUMNS, THUMBNAIL_ROWS } from "./thumbnail.ts";
 
 const PALETTE = [[255, 179, 102], [125, 207, 255], [189, 147, 249], [105, 220, 158], [255, 141, 188], [240, 223, 120]];
 const INNER_COLS = 12;
@@ -60,6 +61,9 @@ export class PreviewAsset {
   private image?: Image;
   private protocol?: string | null;
   private cellSize = "";
+  private pixels?: Buffer | null;
+  private thumbnailRequested = false;
+  private readonly thumbnailListeners = new Set<() => void>();
 
   constructor(readonly content: ImageContent) {
     this.dimensions = getImageDimensions(content.data, content.mimeType);
@@ -71,11 +75,26 @@ export class PreviewAsset {
     const cellSize = `${cell.widthPx}:${cell.heightPx}`;
     if (!this.image || this.protocol !== protocol || this.cellSize !== cellSize) {
       this.image = new Image(this.content.data, this.content.mimeType, { fallbackColor: (s) => s },
-        { maxWidthCells: INNER_COLS, maxHeightCells: INNER_ROWS }, this.dimensions ?? undefined);
+        { maxWidthCells: THUMBNAIL_COLUMNS, maxHeightCells: THUMBNAIL_ROWS }, this.dimensions ?? undefined);
       this.protocol = protocol;
       this.cellSize = cellSize;
     }
     return this.image.render(width);
+  }
+
+  renderCells(onReady: () => void): string[] {
+    if (this.pixels) return renderThumbnail(this.pixels, getCapabilities().trueColor);
+    if (this.pixels === null) return [];
+    this.thumbnailListeners.add(onReady);
+    if (!this.thumbnailRequested) {
+      this.thumbnailRequested = true;
+      void loadThumbnail(this.content.data, this.content.mimeType).catch(() => undefined).then((pixels) => {
+        this.pixels = pixels ?? null;
+        if (pixels) for (const listener of this.thumbnailListeners) listener();
+        this.thumbnailListeners.clear();
+      });
+    }
+    return [];
   }
 
   invalidate(): void { this.image?.invalidate(); }
@@ -94,16 +113,16 @@ function border(attachment: Attachment, caption: string, innerWidth: number, bot
     `${bottom ? "╰" : "╭"}${"─".repeat(Math.floor(fill / 2))} \x1b[1m${cut}\x1b[22m ${"─".repeat(Math.ceil(fill / 2))}${bottom ? "╯" : "╮"}`);
 }
 
-function card(attachment: Attachment, asset: PreviewAsset | undefined, theme: Theme, columns = CARD_COLS, preview = false): string[] {
+function card(attachment: Attachment, asset: PreviewAsset | undefined, theme: Theme, columns: number, onReady: () => void): string[] {
   const innerWidth = columns - 2;
   const caption = attachment.dimensions
     ? `${attachment.dimensions.widthPx}x${attachment.dimensions.heightPx}` : attachment.mimeType.replace("image/", "").toUpperCase();
   const body = Array<string>(INNER_ROWS).fill(" ".repeat(innerWidth));
   const icon = theme.fg("muted", "📷");
   body[1] = centered(icon, innerWidth);
-  if (preview && asset && getCapabilities().images && columns === CARD_COLS) {
-    const lines = asset.render(INNER_COLS + 2);
-    // Only compose real graphics. An unsupported conversion remains the icon card.
+  if (asset && innerWidth >= THUMBNAIL_COLUMNS) {
+    const lines = getCapabilities().images ? asset.render(columns) : [];
+    // Prefer native graphics when Pi can render them; otherwise sample color cells.
     if (lines.some((line) => line.includes("\x1b_G") || line.includes("\x1b]1337;"))) {
       const top = Math.max(0, Math.floor((INNER_ROWS - lines.length) / 2));
       body.fill(" ".repeat(innerWidth));
@@ -111,6 +130,13 @@ function card(attachment: Attachment, asset: PreviewAsset | undefined, theme: Th
         // Direct placement protocols alter cursor state; restore it before drawing
         // the right border. Pi's graphics renderer still sees the image sequence.
         body[top + n] = `\x1b7${lines[n]}\x1b8${" ".repeat(innerWidth)}`;
+      }
+    } else {
+      const thumbnail = asset.renderCells(onReady);
+      if (thumbnail.length) {
+        body.fill(" ".repeat(innerWidth));
+        const top = Math.floor((INNER_ROWS - thumbnail.length) / 2);
+        for (const [row, line] of thumbnail.entries()) body[top + row] = centered(line, innerWidth);
       }
     }
   }
@@ -133,7 +159,13 @@ export class AttachmentBand implements Component {
     private asset: (key: string) => PreviewAsset | undefined,
     private theme: Theme,
     private remove?: (id: number) => void,
+    private requestRender?: () => void,
   ) {}
+
+  private thumbnailReady = () => {
+    this.signature = "";
+    this.requestRender?.();
+  };
 
   invalidate(): void {
     this.signature = "";
@@ -155,13 +187,13 @@ export class AttachmentBand implements Component {
     }
     const columns = Math.min(CARD_COLS, width);
     // Pi tracks one graphics anchor per line. Stack real thumbnails; fallback
-    // cards are composable text and remain a compact horizontal OMP-style band.
+    // cards (including half-block thumbnails) remain a compact horizontal band.
     const count = caps.images ? Math.min(attachments.length, 4) : Math.min(attachments.length, Math.max(1, Math.floor((width + GAP) / (columns + GAP))));
     this.displayed = attachments.slice(0, count);
+    const cards = this.displayed.map((item) => card(item, this.asset(item.key), this.theme, columns, this.thumbnailReady));
     if (caps.images) {
-      this.lines = this.displayed.flatMap((item, i) => [...(i ? [""] : []), ...card(item, this.asset(item.key), this.theme, columns, true)]);
+      this.lines = cards.flatMap((rows, i) => i ? ["", ...rows] : rows);
     } else {
-      const cards = this.displayed.map((item) => card(item, undefined, this.theme, columns));
       this.lines = Array.from({ length: INNER_ROWS + 2 }, (_, row) => cards.map((c) => c[row]).join(" ".repeat(GAP)));
     }
     if (count < attachments.length) this.lines.push(truncateToWidth(this.theme.fg("dim", t.moreImages(attachments.length - count)), width, ""));

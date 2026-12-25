@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { after, test } from "node:test";
 import { jiti, piModule, tuiModule } from "./pi-host.mjs";
 
@@ -59,16 +60,44 @@ test("removed attachment disappears, dimensions are cached and invalidation rebu
   assert.deepEqual(asset.dimensions, { widthPx: 1, heightPx: 1 });
 });
 
-test("graphics-capable terminal uses real preview; ordinary terminal keeps icon fallback", () => {
+test("graphics-capable terminal uses a small inline preview", () => {
   const asset = new PreviewAsset({ type: "image", mimeType: "image/png", data });
   const item = attachment(1, asset.dimensions);
   const band = new AttachmentBand(() => [item], () => asset, theme);
   setCapabilities({ ...noGraphics, images: "kitty" });
-  assert.ok(band.render(100).some((row) => row.includes("\x1b_G")));
+  try {
+    const rows = band.render(100);
+    assert.ok(rows.some((row) => row.includes("\x1b_G")));
+    const placement = rows.join("").match(/r=(\d+),c=(\d+)|c=(\d+),r=(\d+)/);
+    assert.ok(placement);
+    assert.ok(Number(placement[1] ?? placement[4]) <= 3);
+    assert.ok(Number(placement[2] ?? placement[3]) <= 10);
+  } finally { setCapabilities(noGraphics); }
+});
+
+test("tmux-style terminal renders image colors in a 10 by 3 cell thumbnail", async () => {
   setCapabilities(noGraphics);
-  band.invalidate();
-  assert.ok(!band.render(100).some((row) => row.includes("\x1b_G")));
+  const png = execFileSync("convert", ["-size", "40x12", "xc:red", "xc:blue", "-append", "png:-"]);
+  const content = { type: "image", mimeType: "image/png", data: png.toString("base64") };
+  const asset = new PreviewAsset(content);
+  const item = attachment(1, asset.dimensions);
+  let ready;
+  const loaded = new Promise((resolve) => { ready = resolve; });
+  const band = new AttachmentBand(() => [item], () => asset, theme, undefined, ready);
   assert.ok(stripTerminalSequences(band.render(100)[2]).includes("📷"));
+  await loaded;
+  const thumbnail = band.render(100).filter((row) => row.includes("▀"));
+  assert.equal(thumbnail.length, 3);
+  assert.ok(thumbnail.every((row) => stripTerminalSequences(row) === "│ ▀▀▀▀▀▀▀▀▀▀ │"));
+  assert.match(thumbnail[0], /\x1b\[38;2;25[0-5];0;0;48;2;25[0-5];0;0m/);
+  assert.match(thumbnail[2], /\x1b\[38;2;0;0;25[0-5];48;2;0;0;25[0-5]m/);
+  assert.ok(!band.render(10).some((row) => row.includes("▀")));
+  assert.deepEqual(Buffer.from(asset.content.data, "base64"), png);
+
+  try {
+    setCapabilities({ ...noGraphics, trueColor: false });
+    assert.ok(band.render(100).some((row) => row.includes("\x1b[38;5;196;48;5;196m▀")));
+  } finally { setCapabilities(noGraphics); }
 });
 
 test("real Pi editor treats the camera label as one grapheme, deletes and undoes atomically", () => {

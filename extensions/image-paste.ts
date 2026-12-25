@@ -354,7 +354,7 @@ export default function imagePaste(pi: ExtensionAPI) {
       const asset = assetForSentImage(key);
       if (asset) attachments.push({ id: index + 1, key, mimeType: asset.content.mimeType, dimensions: asset.dimensions });
     }
-    return attachments.length ? new AttachmentBand(() => attachments, assetForSentImage, theme) : undefined;
+    return attachments.length ? new AttachmentBand(() => attachments, assetForSentImage, theme, undefined, redraw) : undefined;
   });
 
   pi.on("message_end", (event) => {
@@ -436,6 +436,7 @@ export default function imagePaste(pi: ExtensionAPI) {
           redraw();
           void saveManifest();
         },
+        redraw,
       );
       return band;
     });
