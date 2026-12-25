@@ -40,7 +40,7 @@ Verified end-to-end on Linux (WSL2 + WSLg, Windows Terminal 1.24) with pi 1.3.0:
 | Temp-file cleanup (on send, on exit, 7-day sweep of leftovers) | verified |
 | Right-click removal of a draft card | unit-tested, fullscreen TUI mode only |
 | X11 (`xclip`) clipboard | not tested |
-| OSC 5522 terminal clipboard | parser unit-tested; no real terminal available to test |
+| OSC 5522 terminal clipboard | parser unit-tested; image paste verified in Kitty through tmux |
 | Inline thumbnails (Kitty / iTerm2 graphics) | rendering unit-tested; not verified on a real terminal |
 | macOS / Windows native clipboard | not tested |
 
@@ -85,6 +85,16 @@ systemctl --user enable --now wslg-clipboard-bridge.service
 ```
 
 If you don't use systemd in WSL, run `~/.local/bin/wslg-clipboard-bridge.sh &` from your shell profile instead.
+
+### Kitty and tmux
+
+Kitty 0.44.1 or later sends OSC 5522 paste events when you use Kitty's own paste shortcut (by default, `Ctrl+Shift+V` on Linux). Inside tmux, the extension uses passthrough to reach Kitty. If passthrough isn't already enabled, add this to `~/.tmux.conf` and run `tmux source-file ~/.tmux.conf`:
+
+```tmux
+set -g allow-passthrough on
+```
+
+Restart Pi or use `/reload` after enabling passthrough. `Ctrl+V`, `Alt+V`, and `/paste-image` without a path still use the clipboard available to the Pi process, which may be different from Kitty's clipboard over a remote connection.
 
 ### Windows Terminal keybinding
 

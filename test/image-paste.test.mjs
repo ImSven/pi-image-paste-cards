@@ -273,20 +273,42 @@ test("reload preserves draft attachment and new runtime reattaches it", async ()
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test("terminal restart keeps OSC enabled and restores original handlers", async () => {
-  const h = await harness();
-  assert.ok(h.writes.includes("\x1b[?5522h"));
-  h.terminal.stop();
-  h.terminal.setupStdinBuffer();
-  process.stdin.on("data", h.terminal.stdinDataHandler);
-  h.terminal.stdinDataHandler(packet("status=OK"));
-  h.terminal.stdinDataHandler(packet(`status=DATA:mime=${encoded("text/plain")}`));
-  h.terminal.stdinDataHandler(packet("status=DONE"));
-  h.terminal.stdinDataHandler(packet(`status=DATA:mime=${encoded("text/plain")}`, encoded("hello ✓")));
-  h.terminal.stdinDataHandler(packet("status=DONE"));
-  assert.ok(h.received.includes(`${PASTE_START}hello ✓${PASTE_END}`));
-  await h.close();
-});
+for (const inTmux of [false, true]) {
+  test(`terminal restart keeps enhanced paste working ${inTmux ? "through tmux" : "directly"}`, async (t) => {
+    const previousTmux = process.env.TMUX;
+    t.after(() => {
+      if (previousTmux === undefined) delete process.env.TMUX;
+      else process.env.TMUX = previousTmux;
+    });
+    if (inTmux) process.env.TMUX = "/tmp/tmux-test/default,123,0";
+    else delete process.env.TMUX;
+
+    const modeOn = inTmux ? "\x1bPtmux;\x1b\x1b[?5522h\x1b\\" : "\x1b[?5522h";
+    const modeOff = inTmux ? "\x1bPtmux;\x1b\x1b[?5522l\x1b\\" : "\x1b[?5522l";
+    const request = inTmux
+      ? `\x1bPtmux;\x1b\x1b]5522;type=read:mime=${encoded("image/png")}\x07\x1b\\`
+      : `\x1b]5522;type=read:mime=${encoded("image/png")}\x07`;
+    const h = await harness();
+    try {
+      h.terminal.stop();
+      h.terminal.setupStdinBuffer();
+      process.stdin.on("data", h.terminal.stdinDataHandler);
+      h.terminal.stdinDataHandler(packet("status=OK"));
+      h.terminal.stdinDataHandler(packet(`status=DATA:mime=${encoded("image/png")}`));
+      h.terminal.stdinDataHandler(packet("status=DONE"));
+      assert.deepEqual(h.writes, [modeOn, modeOff, modeOn, request]);
+
+      h.terminal.stdinDataHandler(packet("status=OK"));
+      h.terminal.stdinDataHandler(packet(`status=DATA:mime=${encoded("image/png")}`, fixture.toString("base64")));
+      h.terminal.stdinDataHandler(packet("status=DONE"));
+      for (let n = 0; n < 100 && !h.text.includes("📷 #1"); n++) await sleep(5);
+      assert.equal(h.text.trim(), "📷 #1");
+    } finally {
+      await h.close();
+    }
+    assert.deepEqual(h.writes, [modeOn, modeOff, modeOn, request, modeOff]);
+  });
+}
 
 test("sent images render as cards and preview entries recover on reload", async () => {
   const h = await harness();
